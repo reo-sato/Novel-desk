@@ -1227,11 +1227,26 @@ function buildSummaryMessages(w) {
 }
 
 /* ---------- 生成（ストリーミング） ---------- */
+// モデルが混み合っている（at capacity）など、待てば直る種類のエラーか
+function isBusyError(status, msg) {
+  const m = (msg || '').toLowerCase();
+  return m.includes('at capacity') || m.includes('overloaded') || m.includes('try again shortly') || status === 503;
+}
+const BUSY_WAITS = [5, 10, 20, 30]; // 秒。混雑時に自動で試し直す間隔
+function sleepAbortable(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+    const t = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')); };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 function explainError(status, msg) {
   const m = (msg || '').toLowerCase();
   if (status === 401 || status === 403 || m.includes('api key') || m.includes('unauthorized')) {
     return 'APIキーが正しくないか、今のプランではこのモデルを使えません。（' + msg + '）';
   }
+  if (isBusyError(status, msg)) return 'Featherless側で、このモデルが一時的に混み合っています（こちらの使い方の問題ではありません）。自動で何度か試し直しましたが、つながりませんでした。少し時間をおくか、別のモデルに切り替えて試してください。（' + msg + '）';
   if (status === 429 || m.includes('concurren')) return '同時に使える数の上限です。SillyTavern などで生成中なら終わってから、少し待って試してください。（' + msg + '）';
   if (m.includes('model') && (m.includes('not found') || m.includes('not exist') || m.includes('unknown') || m.includes('invalid'))) {
     return 'モデルIDが見つかりません。Featherless のモデル名をそのまま貼ってください。（' + msg + '）';
@@ -1268,15 +1283,27 @@ async function streamChat(messages, maxTokens, minTokens, onText, onReasoning, s
   if (session.stopped) round.abort();
   let finish = null;
   try {
-    const r = await api('/api/chat', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ apiKey: s.apiKey, payload }), signal: round.signal,
-    });
-    if (!r.ok) {
+    let r;
+    for (let attempt = 0; ; attempt++) {
+      r = await api('/api/chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: s.apiKey, payload }), signal: round.signal,
+      });
+      if (r.ok) break;
       const t = await r.text();
       let msg = t;
       try { const j = JSON.parse(t); msg = j.error?.message || j.detail || j.message || t; } catch (_) {}
-      throw new Error(explainError(r.status, typeof msg === 'string' ? msg : JSON.stringify(msg)));
+      msg = typeof msg === 'string' ? msg : JSON.stringify(msg);
+      // 混雑しているだけなら、少し待って自動で試し直す（停止ボタンで中断できる）
+      if (isBusyError(r.status, msg) && attempt < BUSY_WAITS.length) {
+        const sec = BUSY_WAITS[attempt];
+        const note = 'モデルが混み合っています。' + sec + '秒後に自動で試し直します…（' + (attempt + 1) + '/' + BUSY_WAITS.length + '回目）';
+        setStatus(note); cStatus(note);
+        await sleepAbortable(sec * 1000, round.signal);
+        setStatus('試し直しています…'); cStatus('試し直しています…');
+        continue;
+      }
+      throw new Error(explainError(r.status, msg));
     }
     const ctype = r.headers.get('content-type') || '';
     if (!ctype.includes('event-stream')) {

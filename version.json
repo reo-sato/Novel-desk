@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
   "repo": "reo-sato/Novel-desk",
   "branch": "main",
   "batVersion": "2",
@@ -9,5 +9,5 @@
     "README.txt",
     "version.json"
   ],
-  "notes": "「相談」タブを追加しました。作品設定を毎回渡して設定の壁打ちができ、気に入った提案はボタンで設定欄に書き足せます。"
+  "notes": "モデルが混み合っているとき（at capacity）に、自動で待って試し直すようにしました。案内文も正しい内容に直しました。"
 }
